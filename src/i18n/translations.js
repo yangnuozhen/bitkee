@@ -129,6 +129,7 @@ export const translations = {
     soundDisable: "Disable sound",
 
     // Errors
+    balanceUnavailable: "Unavailable",
     dataError: "Error: missing data for display",
 
     // Percentages
@@ -347,6 +348,7 @@ export const translations = {
     soundDisable: "Отключить звук",
 
     // Errors
+    balanceUnavailable: "Недоступно",
     dataError: "Ошибка: отсутствуют данные для отображения",
 
     // Percentages

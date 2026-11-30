@@ -174,18 +174,20 @@ function History(props) {
                                         <span className="historyItemDate">{formatDate(item.timestamp)}</span>
                                     </div>
                                     <div className="historyFindAddr">{item.find.address}</div>
-                                    <div className="historyFindRow">
-                                        <span className="historyFindRowLabel">WIF</span>
-                                        <span className="historyFindRowVal">{item.find.wif}</span>
-                                        <button
-                                            type="button"
-                                            className={`historyCopyBtn${copied === `${index}-wif` ? ' copied' : ''}`}
-                                            onClick={(e) => copyToClipboard(item.find.wif, `${index}-wif`, e)}
-                                            title="Copy WIF"
-                                        >
-                                            {copied === `${index}-wif` ? <Check size={12} /> : <Copy size={12} />}
-                                        </button>
-                                    </div>
+                                    {item.find.wif && (
+                                        <div className="historyFindRow">
+                                            <span className="historyFindRowLabel">WIF</span>
+                                            <span className="historyFindRowVal">{item.find.wif}</span>
+                                            <button
+                                                type="button"
+                                                className={`historyCopyBtn${copied === `${index}-wif` ? ' copied' : ''}`}
+                                                onClick={(e) => copyToClipboard(item.find.wif, `${index}-wif`, e)}
+                                                title="Copy WIF"
+                                            >
+                                                {copied === `${index}-wif` ? <Check size={12} /> : <Copy size={12} />}
+                                            </button>
+                                        </div>
+                                    )}
                                     {item.find.hex && (
                                         <div className="historyFindRow">
                                             <span className="historyFindRowLabel">HEX</span>

@@ -455,7 +455,9 @@ function PageNumber(props) {
                                 {props.isLoading ? (
                                   <span className="balance-loader"></span>
                                 ) : (
-                                  <>{props.formatBalance ? props.formatBalance(props.finalBalance || 0) : '0.00000000'} <span className="btc-suffix">BTC</span></>
+                                  props.finalBalance === null ? t('balanceUnavailable') : (
+                                    <>{props.partialBalances && '≥ '}{props.formatBalance ? props.formatBalance(props.finalBalance || 0) : '0.00000000'} <span className="btc-suffix">BTC</span></>
+                                  )
                                 )}
                               </span>
                             </div>
@@ -479,7 +481,9 @@ function PageNumber(props) {
                                 {props.isLoading ? (
                                   <span className="balance-loader"></span>
                                 ) : (
-                                  <>{props.formatBalance ? props.formatBalance(props.totalReceived || 0) : '0.00000000'} <span className="btc-suffix">BTC</span></>
+                                  props.totalReceived === null ? t('balanceUnavailable') : (
+                                    <>{props.partialBalances && '≥ '}{props.formatBalance ? props.formatBalance(props.totalReceived || 0) : '0.00000000'} <span className="btc-suffix">BTC</span></>
+                                  )
                                 )}
                               </span>
                             </div>

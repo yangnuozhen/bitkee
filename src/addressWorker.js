@@ -58,7 +58,7 @@ onmessage = function(e) {
         privateKeyWIFUncompressed: privateKeyWIF
       };
     } catch (error) {
-      console.error('Error generating key pair for', privateKeyHex, ':', error);
+      console.error('Error generating key pair:', error);
       return null;
     }
   }
@@ -67,7 +67,7 @@ onmessage = function(e) {
     const addresses = new Array(count).fill(null);
     const startBN = new BN(startPrivateKeyHex, 16);
     
-    console.log('Worker: Starting with key', startBN.toString(), 'generating', count, 'addresses');
+    console.log('Worker: Generating', count, 'addresses');
     
     for (let i = 0; i < count; i++) {
       const currentKeyBN = startBN.add(new BN(i));

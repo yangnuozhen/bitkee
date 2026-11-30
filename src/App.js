@@ -7,11 +7,12 @@ import Results from './Results/Results';
 import Community from './Community/Community';
 import BottomNav from './components/BottomNav';
 import History from './History/History';
-import axios from "axios";
 import { X, Coins, Target, ClipboardList, BookOpen, Lightbulb, AlertTriangle, BarChart3, Info } from 'lucide-react';
 
 // Утилиты
 import { formatBalance } from './utils/formatters';
+import { fetchAddressBalances, fetchPageBalances, readAddressBalance } from './utils/balances';
+import { randomBigIntBetween } from './utils/random';
 import { generatePrivateKeyFromPosition } from './utils/bitcoin';
 import { MAX_PRIVATE_KEY } from './constants/bitcoin.js';
 import { ADDRESSES_PER_BATCH } from './constants/bitcoin';
@@ -42,9 +43,7 @@ function App() {
   const [puzzleBalancesLoading, setPuzzleBalancesLoading] = useState(false); // Загрузка балансов
   const puzzleModeRef = useRef(false);
   const selectedPuzzleRef = useRef(selectedPuzzle);
-  const puzzleBalancesRef = useRef(puzzleBalances);
   useEffect(() => { selectedPuzzleRef.current = selectedPuzzle; }, [selectedPuzzle]);
-  useEffect(() => { puzzleBalancesRef.current = puzzleBalances; }, [puzzleBalances]);
 
   // Puzzle performance & search settings (persisted in localStorage)
   const PUZZLE_MAX_THREADS = Math.max(1, navigator.hardwareConcurrency || 4);
@@ -110,6 +109,7 @@ function App() {
   const loadingRef = useRef(false); // Мгновенное отслеживание loading
   const requestIdRef = useRef(0); // ID текущего запроса для защиты от race condition
   const [balancesResult, setBalancesResult] = useState([]);
+  const [partialBalances, setPartialBalances] = useState(false);
   const [totalReceived, setTotalReceived] = useState(0);
   const [finalBalance, setFinalBalance] = useState(0);
   const [locked, setLocked] = useState(false);
@@ -239,7 +239,7 @@ function App() {
             if (validAddresses.length < 128) {
               console.warn('App: Expected 128 addresses, but received only', validAddresses.length, 'valid ones');
             }
-            checkBalances(validAddresses, currentPositionRef.current);
+            checkBalances(validAddresses, requestId);
           }
         };
 
@@ -371,9 +371,8 @@ function App() {
   };
 
   // Функция сохранения данных в IndexedDB.
-  // extra — доп. поля записи (например, { find: { wif, hex, address } } для находки пазла).
-  // force — перезаписать существующую запись (нужно, чтобы находка с ключом точно сохранилась).
-  const savePageToHistory = async (pageNumber, balances, extra = {}, force = false) => {
+  // extra can include public metadata about a puzzle find.
+  const savePageToHistory = async (pageNumber, balances, extra = {}) => {
     const db = await initDB();
     const tx = db.transaction('pages', 'readwrite');
     const store = tx.objectStore('pages');
@@ -381,7 +380,7 @@ function App() {
     // Проверяем, существует ли уже запись с таким pageNumber
     const existingRecord = await store.get(pageNumber);
 
-    if (!existingRecord || force) {
+    if (!existingRecord) {
       const timestamp = new Date().toISOString(); // Получаем текущую дату и время
       await store.put({ pageNumber, balances, timestamp, ...extra });
       console.log(`Запись с pageNumber ${pageNumber} сохранена в историю.`);
@@ -447,57 +446,34 @@ function App() {
 
 
 
-  // Функция генерации случайной страницы из всего диапазона
   const generateRandomPage = () => {
-    // Вычисляем максимальный номер страницы
     const maxKey = BigInt('0x' + MAX_PRIVATE_KEY);
-    const maxPageNumber = (maxKey - BigInt(1)) / BigInt(ADDRESSES_PER_BATCH) + BigInt(1);
-    
-    // Получаем текущую страницу для избежания повторений
-    const currentPage = currentPositionRef.current ? getPageFromPosition(currentPositionRef.current) : null;
-    const currentPageBigInt = currentPage ? BigInt(currentPage) : null;
-    
-    let randomPage;
-    
-    // 70% случаев - полностью случайная страница
-    if (Math.random() < 0.7) {
-      randomPage = BigInt(Math.floor(Math.random() * Number(maxPageNumber))) + BigInt(1);
-    } 
-    // 20% случаев - стратегические страницы (близко к началу, середине, концу)
-    else if (Math.random() < 0.9) {
-      const strategicRanges = [
-        [BigInt(1), maxPageNumber / BigInt(10)], // Первые 10%
-        [maxPageNumber / BigInt(4), maxPageNumber * BigInt(3) / BigInt(4)], // Середина
-        [maxPageNumber * BigInt(9) / BigInt(10), maxPageNumber] // Последние 10%
-      ];
-      const randomRange = strategicRanges[Math.floor(Math.random() * strategicRanges.length)];
-      const minPage = randomRange[0];
-      const maxPage = randomRange[1];
-      randomPage = minPage + BigInt(Math.floor(Math.random() * Number(maxPage - minPage + BigInt(1))));
-    }
-    // 10% случаев - страница в противоположной части диапазона
-    else {
-      if (currentPageBigInt !== null) {
-        const midPage = maxPageNumber / BigInt(2);
-        if (currentPageBigInt < midPage) {
-          // Текущая страница в первой половине, генерируем во второй
-          randomPage = midPage + BigInt(Math.floor(Math.random() * Number(maxPageNumber - midPage))) + BigInt(1);
+    const maxPage = (maxKey - 1n) / BigInt(ADDRESSES_PER_BATCH) + 1n;
+    const currentPage = currentPageRef.current === null ? null : BigInt(currentPageRef.current);
+    const strategicRanges = [
+      [1n, maxPage / 10n],
+      [maxPage / 4n, maxPage * 3n / 4n],
+      [maxPage * 9n / 10n, maxPage]
+    ];
+
+    let page;
+    do {
+      if (Math.random() < 0.7) {
+        page = randomBigIntBetween(1n, maxPage);
+      } else if (Math.random() < 0.9) {
+        const [min, max] = strategicRanges[Math.floor(Math.random() * strategicRanges.length)];
+        page = randomBigIntBetween(min, max);
+      } else if (currentPage === null) {
+        page = randomBigIntBetween(1n, maxPage);
       } else {
-          // Текущая страница во второй половине, генерируем в первой
-          randomPage = BigInt(Math.floor(Math.random() * Number(midPage))) + BigInt(1);
-        }
-      } else {
-        randomPage = BigInt(Math.floor(Math.random() * Number(maxPageNumber))) + BigInt(1);
+        const midpoint = maxPage / 2n;
+        page = currentPage < midpoint
+          ? randomBigIntBetween(midpoint + 1n, maxPage)
+          : randomBigIntBetween(1n, midpoint);
       }
-    }
-    
-    // Дополнительная проверка: если новая страница слишком близка к текущей, генерируем новую
-    if (currentPageBigInt !== null && Math.abs(Number(randomPage - currentPageBigInt)) < 100) {
-      console.log('Page too close to current, regenerating...');
-      return generateRandomPage(); // Рекурсивно генерируем новую страницу
-    }
-    
-    return randomPage.toString();
+    } while (currentPage !== null && page > currentPage - 100n && page < currentPage + 100n);
+
+    return page.toString();
   };
 
   // Функция для генерации страниц в тестовом режиме
@@ -785,8 +761,6 @@ function App() {
 
     console.log('🎉🎉🎉 PUZZLE SOLVED via WASM!');
     console.log('Target:', result.address_found);
-    console.log('Private Key WIF:', result.private_key_wif);
-    console.log('Private Key HEX:', result.private_key_hex);
     console.log('Keys checked:', result.keys_checked);
 
     // Останавливаем поиск
@@ -794,74 +768,31 @@ function App() {
     setPuzzleMode(false);
     setAutoRunning(false);
 
-    // Вычисляем номер страницы из приватного ключа
-    // Формула: pageNumber = floor((privateKey - 1) / 128) + 1
-    let calculatedPageNumber = null;
-    if (result.private_key_hex) {
-      try {
-        const privateKeyBigInt = BigInt('0x' + result.private_key_hex);
-        const pageNumberBigInt = (privateKeyBigInt - BigInt(1)) / BigInt(ADDRESSES_PER_BATCH) + BigInt(1);
-        calculatedPageNumber = pageNumberBigInt.toString();
-        console.log('Calculated page number:', calculatedPageNumber);
-      } catch (e) {
-        console.error('Failed to calculate page number:', e);
-      }
-    }
+    const address = result.address_found;
+    const foundBalance = readAddressBalance(address, await fetchAddressBalances([address]));
 
-    // Запрашиваем реальный баланс найденного адреса с blockchain.info
-    let balanceSatoshi = 0;
-    let totalReceivedSatoshi = 0;
-    try {
-      const response = await fetch(`https://blockchain.info/balance?active=${result.address_found}`);
-      if (response.ok) {
-        const data = await response.json();
-        if (data[result.address_found]) {
-          balanceSatoshi = data[result.address_found].final_balance || 0;
-          totalReceivedSatoshi = data[result.address_found].total_received || 0;
-          console.log('Real balance fetched:', balanceSatoshi / 100000000, 'BTC');
-        }
-      }
-    } catch (error) {
-      console.error('Failed to fetch found address balance:', error);
-      // Fallback на баланс puzzle
-      const fallback = puzzleBalancesRef.current[puzzle?.id] || puzzle?.reward || 0;
-      balanceSatoshi = Math.round(fallback * 100000000);
-      totalReceivedSatoshi = balanceSatoshi;
-    }
-
-    // Сохраняем находку в историю ВСЕГДА (даже при нулевом балансе — приватный ключ терять нельзя).
-    if (calculatedPageNumber) {
-      console.log('Saving puzzle find to history, page:', calculatedPageNumber);
-      await savePageToHistory(
-        calculatedPageNumber,
-        [result.address_found],
-        {
-          find: {
-            address: result.address_found,
-            wif: result.private_key_wif,
-            hex: result.private_key_hex,
-            puzzleName: puzzle?.name || null,
-            balanceBtc: balanceSatoshi / 100000000
-          }
-        },
-        true // перезаписать существующую запись, чтобы ключ точно сохранился
-      );
-    }
-
-    // Показываем результат
-    // Puzzle адреса - compressed, поэтому баланс идёт в compressedPublicKeyAddress
     setBalancesResult([{
       publicKeyAddress: { address: '', final_balance: 0, total_received: 0 },
-      compressedPublicKeyAddress: { address: result.address_found, final_balance: balanceSatoshi, total_received: totalReceivedSatoshi },
+      compressedPublicKeyAddress: foundBalance,
       privateKeyWIFUncompressed: result.private_key_wif,
       privateKeyHex: result.private_key_hex
     }]);
-    setFinalBalance(balanceSatoshi);
-    setTotalReceived(totalReceivedSatoshi);
+    setFinalBalance(foundBalance.final_balance);
+    setTotalReceived(foundBalance.total_received);
+    setPartialBalances(false);
     setResultsExists(true);
     setShowBalanceModal(true);
     setPermanentLock(true);
     playSoundFoundFinal();
+
+    // A page number would narrow the puzzle key to a single batch.
+    try {
+      await savePageToHistory(`puzzle:${address}`, [address], {
+        find: { address, puzzleName: puzzle?.name || null }
+      });
+    } catch (error) {
+      console.error('Could not save puzzle history:', error);
+    }
   };
 
   const handlePositionChange = (newPosition) => {
@@ -996,6 +927,7 @@ function App() {
     // Сбрасываем результаты только если не нужно их сохранять
     if (!keepResults) {
       setResultsExists(false);
+      setPartialBalances(false);
       setFinalBalance(0);
       setTotalReceived(0);
       // НЕ сбрасываем флаг найденного баланса при новом запуске
@@ -1032,7 +964,6 @@ function App() {
       expectedEnd = Number((pageNumberBigInt - BigInt(1)) * BigInt(ADDRESSES_PER_BATCH) + BigInt(ADDRESSES_PER_BATCH));
     }
     
-    console.log('Page', pageNumberString, '-> Position:', position, '-> Private key:', privateKeyHex);
     console.log('Expected keys for page', pageNumberString, ':', expectedStart, 'to', expectedEnd);
     
     // Отладочная информация для тестового режима
@@ -1062,146 +993,47 @@ function App() {
 
 
   const loadAiPositions = async () => {
-    try {
-      const apiKey = process.env.REACT_APP_OPENAI_API_KEY;
-      
-      console.log('🔑 API Key check:', apiKey ? 'Present' : 'Missing');
-      if (!apiKey) {
-        console.log('❌ No OpenAI API key found. Using fallback data.');
-        console.log('💡 To enable AI mode, create a .env file with: REACT_APP_OPENAI_API_KEY=your_api_key_here');
-      }
-      if (apiKey) {
-        console.log('🤖 Requesting AI for mathematical page generation...');
-        
-        const response = await axios.post(
-          'https://api.openai.com/v1/chat/completions',
-          {
-            model: 'gpt-4',
-            messages: [
-              {
-                "role": "system",
-                "content": `Ты подключён к системе, которая сканирует весь диапазон биткоин адресов в поисках адресов с положительными балансами. Весь диапазон разбит на страницы по 128 адресов на страницу. Диапазон страниц от 1 до 904625697166532776746648320380374280100293470930272690489102837043110636675. Подумай тщательно на какие номера страниц ты бы зашел, где вероятно могут быть биткоины. Используй теорию вероятности для предсказания наиболее вероятных диапазонов. Применяй паттерны распределения приватных ключей из известных утечек. Имитируй человеческое поведение при выборе приватных ключей. Используй статистику распределения чисел в больших числовых диапазонах. Пробуй в разных участках всего диапазона. Например найди ровную середину, 25%, 50% и от всего диапазона, если учесть что адреса по 128 штук на страницу.
+    const endpoint = process.env.REACT_APP_AI_PAGES_URL;
+    let pages = [
+      { page: '78125', reason: 'Address 10000000 - round 10 million' },
+      { page: '123456', reason: 'Sequential pattern' },
+      { page: '500000', reason: 'Address 64000000 - round 64 million' },
+      { page: '1000000', reason: 'Address 128000000 - round 128 million' },
+      { page: '999999', reason: 'Address 127999872 - almost 128 million' },
+      { page: '2009', reason: 'Bitcoin creation year' },
+      { page: '2010', reason: 'Early Bitcoin year' },
+      { page: '111111', reason: 'Repeating pattern' },
+      { page: '888888', reason: 'Lucky number pattern' },
+      { page: '123123', reason: 'Repeating sequence' },
+    ];
 
-ВАЖНО: Отвечай на языке пользователя. Текущая локаль: ${navigator.language || 'en'}`
-              },
-              {
-                "role": "user",
-                "content": `Дано: диапазон чисел от 1 до 904625697166532776746648320380374280100293470930272690489102837043110636675. Задача: сгенерировать 20 чисел, каждое длиной не более 75 знаков и не выходя за пределы указанного диапазона. Числа должны быть представлены в формате строки, и каждый метод генерации должен быть описан в одном предложении на языке пользователя (${navigator.language || 'en'}). Ответь только JSON-объектом, без Markdown или других форматирований. Важно, чтобы сгенерированные числа точно соответствовали диапазону и длине. При этом для каждого числа следует учитывать вероятность нахождения адресов с положительным балансом, используя различные математические и статистические подходы. Верни результат строго в формате JSON с фиксированной структурой:
-  
-{
-  "pages": [
-    {
-                      "page": число,
-                      "reason": "описание метода генерации числа"
-                    },
-                    {
-                      "page": число,
-                      "reason": "описание метода генерации числа"
-                    }
-                  ]
-                }`
-              }
-            ],
-            max_tokens: 4000,
-            temperature: 1,
-          },
-          {
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${apiKey}`,
-            },
-          }
-        );
-  
-        // Парсинг ответа OpenAI
-        const generatedData = response.data.choices[0].message.content;
-        
-        const result = JSON.parse(generatedData);
-        console.log('generated pages:', result.pages?.length || 0);
-        const validPages = validatePages(result.pages);
-        console.log('after validation:', validPages.length);
-        // Помещаем в aiPositions только валидные страницы
-        aiPositions.current = validPages;
-        
-        // Проверяем, что мы все еще в режиме Auto-AI
-        if (autoModeRefAi.current) {
-          runAiPositions();
-        } else {
-          console.log('Auto-AI mode disabled, ignoring OpenAI response');
-      }
-    } else {
-      const result = {
-        "pages": [
-          {
-              "page": 78125,
-              "reason": "Address 10000000 - round 10 million"
-          },
-          {
-              "page": 123456,
-              "reason": "Sequential pattern"
-          },
-          {
-              "page": 500000,
-              "reason": "Address 64000000 - round 64 million"
-          },
-          {
-              "page": 1000000,
-              "reason": "Address 128000000 - round 128 million"
-          },
-          {
-              "page": 999999,
-              "reason": "Address 127999872 - almost 128 million"
-          },
-          {
-              "page": 2009,
-              "reason": "Bitcoin creation year"
-          },
-          {
-              "page": 2010,
-              "reason": "Early Bitcoin year"
-          },
-          {
-              "page": 111111,
-              "reason": "Repeating pattern"
-          },
-          {
-              "page": 888888,
-              "reason": "Lucky number pattern"
-          },
-          {
-              "page": 123123,
-              "reason": "Repeating sequence"
-          }
-        ]
-      }
+    if (endpoint) {
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ language: navigator.language || 'en' })
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-      const validPages = validatePages(result.pages);
-
-      // Помещаем в aiPositions только валидные страницы
-      aiPositions.current = validPages;
-      
-      // Проверяем, что мы все еще в режиме Auto-AI
-      if (autoModeRefAi.current) {
-        runAiPositions();
-      } else {
-        console.log('Auto-AI mode disabled, ignoring test data');
+        const generatedPages = validatePages((await response.json())?.pages);
+        if (generatedPages.length > 0) pages = generatedPages;
+      } catch (error) {
+        console.error('Could not load suggested pages:', error);
       }
-      }
-    } catch (error) {
-      setAiLoadingMsg(null);
-      // В случае ошибки генерируем случайную страницу
-      const randomPage = generateRandomPage();
-      console.log('AI mode: Error occurred, generating random page:', randomPage);
-      setAiLoading(true);
-      switchToPage(randomPage, true);
-      console.error(error);
     }
+
+    if (!autoModeRefAi.current) return;
+    aiPositions.current = pages;
+    runAiPositions();
   };
 
   function validatePages(pages) {
+    if (!Array.isArray(pages)) return [];
+
     const validPages = pages.filter(pageObj => {
       // Проверяем, что page и reason существуют
-      if (typeof pageObj.page !== 'string' || 
+      if (typeof pageObj?.page !== 'string' ||
           typeof pageObj.reason !== 'string') {
         return false;
       }
@@ -1252,7 +1084,7 @@ function App() {
         
         // Показываем причину генерации и количество оставшихся
         setCurrentAiPosition({
-          page: parseInt(firstEntry.page),
+          page: firstEntry.page,
           method: firstEntry.reason
         });
         setAiLoadingMsg(t('generatingAI'));
@@ -1263,7 +1095,8 @@ function App() {
         setAiLoadingMsg(null);
 
         // Используем номер страницы напрямую
-        const pageNumber = parseInt(firstEntry.page);
+        if (!autoModeRefAi.current) return;
+        const pageNumber = firstEntry.page;
         console.log('AI page:', pageNumber);
         
         // Переключаемся на соответствующую страницу, сохраняя результаты
@@ -1308,121 +1141,33 @@ function App() {
     }
   }
 
-  const checkBalances = async (newData, position) => {
-    console.log('[DEBUG] checkBalances called. position:', position, 'newData:', newData);
-    // Номер страницы теперь управляется напрямую через switchToPage
-    // Не перезаписываем currentPage здесь
-    
-    const publicKeyAddresses = newData.map(addr => addr.publicKey);
-    const compressedKeyAddresses = newData.map(addr => addr.compressedPublicKey);
-    
-    const fetchBalances = async (addresses, type) => {
-      // Используем правильное состояние сообщений в зависимости от режима
-      if (autoModeRefAi.current) {
-        setAiLoadingMsg(t('checkingBalances'));
-      } else {
-        setLoadingMsg(t('checkingBalances'));
-      }
-      const url = `https://blockchain.info/balance?cors=true&active=${addresses.join(',')}`;
-      try {
-        const response = await fetch(url);
-        if (response.status === 200) {
-          const data = await response.json();
+  const checkBalances = async (newData, requestId) => {
+    const pageNumber = currentPageRef.current;
+    const isTestMode = testModeRef.current;
+    if (autoModeRefAi.current) {
+      setAiLoadingMsg(t('checkingBalances'));
+    } else {
+      setLoadingMsg(t('checkingBalances'));
+    }
 
-          // Формируем результат
-          const results = addresses.map(address => {
-            let final_balance = data[address]?.final_balance;
-            let total_received = data[address]?.total_received;
-            
-            // Подмена баланса в тестовом режиме для адреса 1EoXPE6MzT4EnHvk2Ldj64M2ks2EAcZyH4
-            if (testModeRef.current && address === '1EoXPE6MzT4EnHvk2Ldj64M2ks2EAcZyH4') {
-              final_balance = 100000000; // 1 BTC в сатоши
-              total_received = 100000000; // 1 BTC в сатоши
-              console.log('🧪 Test mode: Substituted balance for 1EoXPE6MzT4EnHvk2Ldj64M2ks2EAcZyH4 -> 1 BTC');
-            }
-            // Подмена баланса в тестовом режиме для существующего тестового адреса
-            else if (testModeRef.current && address === '12r67zedaTdQ37FVj42thJu2tnPkwtje1X') {
-              final_balance = 100000000; // 1 BTC в сатоши
-              total_received = 100000000; // 1 BTC в сатоши
-              console.log('🧪 Test mode: Substituted balance for 12r67zedaTdQ37FVj42thJu2tnPkwtje1X -> 1 BTC');
-            }
-            // Отладочная информация для тестового режима
-            if (testModeRef.current) {
-              console.log('🧪 Test mode: Checking address:', address, 'Balance:', final_balance, 'Received:', total_received);
-            }
-            // Существующая подмена для тестового адреса (только если не в тестовом режиме)
-            else if (address === '12r67zedaTdQ37FVj42thJu2tnPkwtje1X') {
-              final_balance = 12345;
-              total_received = 12345;
-            }
-            
-            return {
-              address: address,
-              final_balance: final_balance,
-              total_received: total_received,
-              privateKeyWIFUncompressed: newData.find(addr => addr[type] === address)?.privateKeyWIFUncompressed
-            };
-          });
+    const combinedResults = await fetchPageBalances(newData, isTestMode);
+    if (requestId !== requestIdRef.current) return;
 
-          return results;
-          
-        } else {
-          throw new Error(`Response status: ${response.status}`);
-        }
-      } catch (error) {
-        console.error('Ошибка при выполнении запроса:', error);
-        return [];
-      }
-    };
-
-    const [publicKeyResults, compressedKeyResults] = await Promise.all([
-        fetchBalances(publicKeyAddresses, 'publicKey'),
-        fetchBalances(compressedKeyAddresses, 'compressedPublicKey')
-    ]);
-
-    let combinedResults = publicKeyResults.map((pubKeyResult, index) => ({
-        publicKeyAddress: pubKeyResult,
-        compressedPublicKeyAddress: compressedKeyResults[index],
-        privateKeyWIFUncompressed: pubKeyResult.privateKeyWIFUncompressed, // Предполагая, что они совпадают
-        originalIndex: index // Сохраняем исходный индекс
-    }));
-
-    // Убираем сортировку, чтобы сохранить исходный порядок по ключам
-    // combinedResults = combinedResults.sort((a, b) => {
-    //     const maxReceivedA = Math.max(a.publicKeyAddress.total_received, a.compressedPublicKeyAddress.total_received);
-    //     const maxReceivedB = Math.max(b.publicKeyAddress.total_received, b.compressedPublicKeyAddress.total_received);
-    //     return maxReceivedB - maxReceivedA;
-    // });
-
-    console.log('Combined results order:', combinedResults.map((result, i) => ({
-        index: i,
-        originalIndex: result.originalIndex,
-        address: result.publicKeyAddress.address,
-        final_balance: result.publicKeyAddress.final_balance
-    })));
-
-    // Проверка на хотя бы один положительный общий полученный баланс (total_received)
-    const hasNonZeroBalanceTotal = combinedResults.some(result => 
-      result.publicKeyAddress.total_received > 0 || result.compressedPublicKeyAddress.total_received > 0
+    const addressResults = combinedResults.flatMap(({ publicKeyAddress, compressedPublicKeyAddress }) =>
+      [publicKeyAddress, compressedPublicKeyAddress]
     );
+    const hasNonZeroBalanceTotal = addressResults.some(result => result.total_received > 0);
+    const hasNonZeroBalanceFinal = addressResults.some(result => result.final_balance > 0);
 
-    // Проверка на хотя бы один положительный итоговый баланс (final_balance)
-    const hasNonZeroBalanceFinal = combinedResults.some(result => 
-      result.publicKeyAddress.final_balance > 0 || result.compressedPublicKeyAddress.final_balance > 0
-    );
-    
-    console.log('🔍 Balance check results:');
-    console.log('  - hasNonZeroBalanceTotal:', hasNonZeroBalanceTotal);
-    console.log('  - hasNonZeroBalanceFinal:', hasNonZeroBalanceFinal);
-    console.log('  - testModeRef.current:', testModeRef.current);
-    console.log('  - combinedResults:', combinedResults.map(r => ({
-      address: r.publicKeyAddress.address,
-      final_balance: r.publicKeyAddress.final_balance,
-      total_received: r.publicKeyAddress.total_received
-    })));
+    if (!isTestMode && (hasNonZeroBalanceFinal || hasNonZeroBalanceTotal)) {
+      const addresses = addressResults
+        .filter(result => result.final_balance > 0 || result.total_received > 0)
+        .map(result => result.address);
+      savePageToHistory(pageNumber, addresses).catch(error => {
+        console.error('Could not save page history:', error);
+      });
+    }
 
-    
-    // Если найден хотя бы один адрес с ненулевым балансом или историей, сохраняем в IndexedDB
     if (hasNonZeroBalanceFinal) {
       console.log('💰 Found positive balance! Setting balanceFound = true');
       if (testModeRef.current) {
@@ -1442,9 +1187,6 @@ function App() {
       // Сбрасываем состояния загрузки для AI режима
       setAiLoading(false);
       setAiLoadingMsg(null);
-      const addresses = combinedResults.map(result => result.publicKeyAddress.address);
-      // Используем сохранённый номер страницы напрямую (без потери точности)
-      await savePageToHistory(currentPageRef.current, addresses);
     } else if (hasNonZeroBalanceTotal) {
       // В ручном режиме всегда проигрываем звук истории, если включён
       console.log('[SOUND DEBUG] hasNonZeroBalanceTotal:', hasNonZeroBalanceTotal, 'soundEnabled:', soundEnabledRef.current, 'autoModeRef.current:', autoModeRef.current, 'autoModeRefAi.current:', autoModeRefAi.current);
@@ -1455,13 +1197,10 @@ function App() {
         console.log('[SOUND DEBUG] Playing sound for history (auto mode)');
         playSoundFoundRecevied();
       }
-      const addresses = combinedResults.map(result => result.publicKeyAddress.address);
-      // Используем сохранённый номер страницы напрямую (без потери точности)
-      await savePageToHistory(currentPageRef.current, addresses);
     }
 
     setBalancesResult(combinedResults);
-    updateTotalBalances([...publicKeyResults, ...compressedKeyResults]); // Обновление общих балансов
+    updateTotalBalances(addressResults);
     
     // Используем правильное состояние для AI режима
     loadingRef.current = false; // Сбрасываем ref для разблокировки новых запросов
@@ -1472,6 +1211,7 @@ function App() {
       setAiLoading(false);
       // Пауза для показа результатов
       await new Promise(resolve => setTimeout(resolve, 2000));
+      if (requestId !== requestIdRef.current) return;
     } else {
       setLoading(false);
     }
@@ -1501,6 +1241,7 @@ function App() {
             }
 
             // Сбрасываем состояние только перед следующей итерацией
+            setPartialBalances(false);
             setFinalBalance(0);
             setTotalReceived(0);
             // Проверяем, есть ли еще страницы для обработки
@@ -1519,11 +1260,14 @@ function App() {
 
 
   const updateTotalBalances = (results) => {
-    const totalFinalBalance = results.reduce((acc, item) => acc + item.final_balance, 0);
-    const totalTotalReceived = results.reduce((acc, item) => acc + item.total_received, 0);
-    setFinalBalance(totalFinalBalance);
-    setTotalReceived(totalTotalReceived);
-  }
+    const sumKnown = (field) => {
+      const known = results.map(result => result[field]).filter(value => value !== null);
+      return known.length > 0 ? known.reduce((sum, value) => sum + value, 0) : null;
+    };
+    setFinalBalance(sumKnown('final_balance'));
+    setTotalReceived(sumKnown('total_received'));
+    setPartialBalances(results.some(result => result.final_balance === null || result.total_received === null));
+  };
 
   // Используем импортированную функцию formatBalance
 
@@ -1722,6 +1466,17 @@ function App() {
       delete window.bitkeeTestMode;
     };
   }, [testMode]);
+
+  const foundResult = showBalanceModal && (
+    balancesResult.find(result =>
+      result.publicKeyAddress.final_balance > 0 || result.compressedPublicKeyAddress.final_balance > 0
+    ) || balancesResult[0]
+  );
+  const foundAddress = foundResult && (
+    foundResult.publicKeyAddress.final_balance > 0
+      ? foundResult.publicKeyAddress.address
+      : foundResult.compressedPublicKeyAddress.address
+  );
 
   return (
     <div className="App">
@@ -2094,6 +1849,7 @@ function App() {
             onInitializeAudio={initializeAudio}
 
             isLoading={loading || aiLoading}
+            partialBalances={partialBalances}
             finalBalance={finalBalance}
             totalReceived={totalReceived}
             formatBalance={formatBalance}
@@ -2190,22 +1946,22 @@ function App() {
               <div className="found-balances-row">
                 <div className={`found-balance-item${finalBalance > 0 ? ' has-balance' : ''}`}>
                   <span className="found-balance-label">{t('finalBalance')}</span>
-                  <span className="found-balance-value">{formatBalance(finalBalance)} BTC</span>
+                  <span className="found-balance-value">{finalBalance === null ? t('balanceUnavailable') : `${partialBalances ? '≥ ' : ''}${formatBalance(finalBalance)} BTC`}</span>
                 </div>
                 <div className={`found-balance-item${totalReceived > 0 ? ' has-received' : ''}`}>
                   <span className="found-balance-label">{t('totalReceived')}</span>
-                  <span className="found-balance-value">{formatBalance(totalReceived)} BTC</span>
+                  <span className="found-balance-value">{totalReceived === null ? t('balanceUnavailable') : `${partialBalances ? '≥ ' : ''}${formatBalance(totalReceived)} BTC`}</span>
                 </div>
               </div>
 
               {/* Адрес - стиль как в puzzle */}
-              {balancesResult[0]?.compressedPublicKeyAddress?.address && (
+              {foundAddress && (
                 <div className="found-address-section">
                   <span className="found-address-label">{t('walletAddress')}</span>
                   <div className="found-address-row">
-                    <span className="found-address-value">{balancesResult[0].compressedPublicKeyAddress.address}</span>
+                    <span className="found-address-value">{foundAddress}</span>
                     <a
-                      href={`https://www.blockchain.com/explorer/addresses/btc/${balancesResult[0].compressedPublicKeyAddress.address}`}
+                      href={`https://www.blockchain.com/explorer/addresses/btc/${foundAddress}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="found-explorer-link"
@@ -2225,11 +1981,11 @@ function App() {
               <div className="found-address-section">
                 <span className="found-address-label">{t('privateKey')} (WIF)</span>
                 <div className="found-address-row">
-                  <span className="found-key-value">{balancesResult[0]?.privateKeyWIFUncompressed}</span>
+                  <span className="found-key-value">{foundResult?.privateKeyWIFUncompressed}</span>
                   <button
                     className="found-explorer-link"
                     onClick={() => {
-                      navigator.clipboard.writeText(balancesResult[0]?.privateKeyWIFUncompressed || '');
+                      navigator.clipboard.writeText(foundResult?.privateKeyWIFUncompressed || '');
                     }}
                     title={t('copy') || 'Copy'}
                   >

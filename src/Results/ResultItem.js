@@ -7,7 +7,6 @@ function ResultItem(props) {
     const [copied, setCopied] = React.useState(null);
 
     if (!props.publicKeyAddress || !props.compressedPublicKeyAddress) {
-        console.error('Missing required data in ResultItem:', props);
         return (
             <div className='resultItem'>
                 <div style={{ color: '#ef4444', textAlign: 'center' }}>
@@ -83,14 +82,18 @@ function ResultItem(props) {
                         <Wallet size={10} />
                         <span className="balance-label">{t('finalBalance')}</span>
                         <span className="balance-value">
-                            {props.formatBalance(addr.final_balance)} <span className="btc">BTC</span>
+                            {addr.final_balance === null ? t('balanceUnavailable') : (
+                                <>{props.formatBalance(addr.final_balance)} <span className="btc">BTC</span></>
+                            )}
                         </span>
                     </div>
                     <div className={`balance-item${addr.total_received > 0 ? ' has-received clickable' : ''}`} {...blockProps(addr.total_received > 0)}>
                         <Wallet size={10} />
                         <span className="balance-label">{t('totalReceived')}</span>
                         <span className="balance-value">
-                            {props.formatBalance(addr.total_received)} <span className="btc">BTC</span>
+                            {addr.total_received === null ? t('balanceUnavailable') : (
+                                <>{props.formatBalance(addr.total_received)} <span className="btc">BTC</span></>
+                            )}
                         </span>
                     </div>
                 </div>

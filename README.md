@@ -31,7 +31,13 @@ npm run build
 
 ## Security
 
-The app runs entirely in your browser. Private keys are generated locally and never sent to any server.
+Private keys are generated in the browser. Balance lookups send public addresses to Blockchain.info. New browser puzzle history stores only the public address and puzzle name. Copy the key from the result before leaving the page. Older browser history entries may still contain keys saved by previous versions.
+
+## Optional AI page suggestions
+
+Set `REACT_APP_AI_PAGES_URL` to a trusted endpoint you operate to enable live suggestions. The app sends a JSON POST with a `language` field and expects a response like `{"pages":[{"page":"123456","reason":"Example"}]}`. Send page numbers as decimal strings to preserve precision. For a cross-origin endpoint, allow requests from the app's origin.
+
+Keep any model-provider credential on the server serving that endpoint. The browser uses built-in suggestions when the endpoint is unset, fails, or returns no valid pages. The endpoint is provided by the deployment operator.
 
 ## Disclaimer
 
